@@ -14,6 +14,8 @@ import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.ValueCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -53,8 +55,27 @@ class MainActivity : ComponentActivity() {
     @Volatile private var ttsReady = false
     private var pendingTtsText: String? = null
     private var pendingTtsRate = 0.85f
-    private val appUrl = "https://creep1020.github.io/I-ll-bang-1/"
+    private val appUrl = "https://creep1020.github.io/I-ll-bang-1/?v=14"
     private val handler = Handler(Looper.getMainLooper())
+    private var backupText: String? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val chooseFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        fileCallback?.onReceiveValue(uri?.let { arrayOf(it) })
+        fileCallback = null
+    }
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val text = backupText
+        backupText = null
+        var message = "백업 저장 취소"
+        if (uri != null && text != null) {
+            message = try {
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    ?: error("파일을 열 수 없습니다")
+                "백업 파일 저장 완료"
+            } catch (e: Exception) { "백업 저장 실패: ${e.message}" }
+        }
+        if (isTrustedPage()) webView?.evaluateJavascript("window.onNativeBackupStatus && window.onNativeBackupStatus(${JSONObject.quote(message)})", null)
+    }
 
     private var recorder: MediaRecorder? = null
     private var recordingFile: File? = null
@@ -98,10 +119,10 @@ class MainActivity : ComponentActivity() {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
-                cacheMode = WebSettings.LOAD_DEFAULT
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 mediaPlaybackRequiresUserGesture = false
                 allowFileAccess = false
-                allowContentAccess = false
+                allowContentAccess = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             }
             browser.addJavascriptInterface(NativeVoiceBridge(), "IlbbangAndroid")
@@ -164,7 +185,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            browser.webChromeClient = WebChromeClient()
+            browser.webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                    if (!isTrustedPage()) { callback.onReceiveValue(null); return true }
+                    fileCallback?.onReceiveValue(null)
+                    fileCallback = callback
+                    try { chooseFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+                    catch (e: Exception) { fileCallback?.onReceiveValue(null); fileCallback = null }
+                    return true
+                }
+            }
             browser.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             setContentView(browser)
             if (savedInstanceState == null) {
@@ -181,6 +211,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class NativeVoiceBridge {
+        @JavascriptInterface
+        fun saveBackup(text: String, filename: String) {
+            runOnUiThread {
+                if (!isTrustedPage() || backupText != null || text.length > 5000000) return@runOnUiThread
+                backupText = text
+                try { saveFile.launch(filename.replace(Regex("[^a-zA-Z0-9_.-]"), "_")) }
+                catch (e: Exception) { backupText = null; webView?.evaluateJavascript("window.onNativeBackupStatus && window.onNativeBackupStatus('백업 저장 실패')", null) }
+            }
+        }
+
         @JavascriptInterface
         fun startRecording(requestId: String, mode: String) {
             runOnUiThread {
