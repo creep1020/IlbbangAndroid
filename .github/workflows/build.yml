@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -66,3 +69,23 @@ jobs:
           name: IlbbangAndroid-signed
           path: app/build/outputs/apk/debug/app-signed.apk
 
+      - name: Publish APK to permanent Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(compgen -G "app/build/outputs/apk/debug/app-signed.apk" || true)
+          test "${#files[@]}" -eq 1
+          APK="${files[0]}"
+          test -s "$APK"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs "$APK"
+          sha256sum "$APK" > SHA256SUMS.txt
+          TAG="apk-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" "$APK" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "APK $TAG" \
+            --notes "Automated APK backup" \
+            --prerelease
